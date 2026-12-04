@@ -6,7 +6,7 @@ import { animStatus, pack, stopAnim, uploadAnim, videoToFrames, type AnimFrame }
 
 const DISP_W = 128;
 const DISP_H = 128;
-let ESP32_URL = process.env.ESP32_URL ?? "http://192.168.1.221";
+let ESP32_URL = (process.env.ESP32_URL ?? "http://192.168.1.221").trim().replace(/\/+$/, "");
 
 async function renderToRgb565(code: string): Promise<Buffer> {
   const canvas = createCanvas(DISP_W, DISP_H);
@@ -218,7 +218,7 @@ server.tool(
     url: z.string().describe("Base URL of the ESP32, e.g. 'http://192.168.1.221'"),
   },
   async ({ url }) => {
-    ESP32_URL = url;
+    ESP32_URL = url.trim().replace(/\/+$/, "");
     return { content: [{ type: "text", text: `ESP32 URL set to ${ESP32_URL}` }] };
   }
 );
