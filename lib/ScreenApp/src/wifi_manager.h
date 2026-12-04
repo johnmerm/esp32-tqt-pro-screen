@@ -307,6 +307,14 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
                 Serial.println();
                 sLine.trim();
                 if (sState == S_SSID) {
+                    if (sLine.equalsIgnoreCase("skip")) {
+                        // Continue boot without Wi-Fi (BLE + radio console only). Turning the
+                        // ESP's own 2.4 GHz radio off also keeps the band clear for the nRF24.
+                        Serial.println("[WiFi] Skipping — continuing without Wi-Fi.");
+                        WiFi.softAPdisconnect(true);
+                        WiFi.mode(WIFI_OFF);
+                        return;
+                    }
                     if (sLine.length()) {
                         sSsid = sLine;
                         Serial.print("PASS> ");
