@@ -14,13 +14,16 @@ namespace ScreenApp {
 
 // Mounts LittleFS, initialises the display, connects to Wi-Fi (blocks in the setup portal if no
 // network works; the portal restarts the board once configured), restores the last frame and
-// registers GET /, GET /frame and POST /frame. Does not start the server. Serial must be begun.
+// registers GET /, GET /frame, POST /frame and the animation routes (GET/POST/DELETE /anim:
+// looping JPEG-frame animations stored in flash, see ScreenApp.cpp). Does not start the
+// server. Serial must be begun.
 void begin();
 
 // Starts the HTTP server. Call after registering any extra routes on server().
 void startServer();
 
-// Applies uploaded frames, saves them to flash and expires toasts. Call every loop().
+// Applies uploaded frames (saved to flash once they stop coming), plays the animation and
+// expires toasts. Call every loop(); keep loop() iterations short so animations stay smooth.
 void loop();
 
 AsyncWebServer& server();

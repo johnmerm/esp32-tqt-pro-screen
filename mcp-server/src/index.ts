@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createCanvas, loadImage } from "canvas";
+import { animStatus, pack, stopAnim, uploadAnim, videoToFrames, type AnimFrame } from "./anim.js";
 
 const DISP_W = 128;
 const DISP_H = 128;
@@ -119,6 +120,94 @@ server.tool(
       };
     }
     return { content: [{ type: "text", text: "Screen cleared." }] };
+  }
+);
+
+server.tool(
+  "play_animation",
+  [
+    "Play an animated GIF or a short video (local file path or URL; any format ffmpeg reads) on the",
+    "128x128 screen. It is converted to 128x128 JPEG frames, uploaded once, and the board loops it from",
+    "flash by itself until something else is drawn. Flash holds roughly 15-30 s; longer clips are cut",
+    "or lowered in quality to fit. No sound.",
+  ].join(" "),
+  {
+    source: z.string().describe("Path or URL of a GIF / video"),
+    fps: z.number().min(1).max(30).optional().describe("Frames per second (default: source rate, max 20)"),
+    seconds: z.number().min(0.1).max(120).optional().describe("Longest clip to take (default 20)"),
+    start: z.number().min(0).optional().describe("Seconds into the source to start at"),
+    fit: z.enum(["cover", "contain"]).optional().describe("cover = crop to fill (default), contain = letterbox"),
+  },
+  async ({ source, fps, seconds, start, fit }) => {
+    try {
+      const { free } = await animStatus(ESP32_URL);
+      const frames = await videoToFrames(source, { fps, seconds, start, fit, budget: free });
+      const data = pack(frames);
+      const st = await uploadAnim(ESP32_URL, data);
+      const secs = frames.reduce((n, f) => n + f.delayMs, 0) / 1000;
+      return { content: [{ type: "text", text:
+        `Playing ${st.frames} frames (${secs.toFixed(1)} s loop, ${Math.round(data.length / 1024)} KB).` }] };
+    } catch (err) {
+      return { content: [{ type: "text", text: `Animation failed: ${err}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  "animate_on_screen",
+  [
+    "Render an animation with JavaScript canvas code and loop it on the 128x128 screen (stored in the",
+    "board's flash; it keeps playing without this server). The code runs once per frame with 'ctx'",
+    "(2D context, black background pre-filled), 'i' (frame index), 'n' (frame count) and 't' (i / n,",
+    "0..1). Make motion periodic in t for a seamless loop, e.g. Math.sin(2*Math.PI*t).",
+  ].join(" "),
+  {
+    code: z.string().describe("JavaScript drawing frame i of n on a 128x128 context 'ctx'"),
+    frames: z.number().int().min(1).max(400).describe("Number of frames"),
+    fps: z.number().min(1).max(30).optional().describe("Frames per second (default 15)"),
+  },
+  async ({ code, frames, fps = 15 }) => {
+    const out: AnimFrame[] = [];
+    try {
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      const draw = new AsyncFunction("ctx", "i", "n", "t", "loadImage", code);
+      const canvas = createCanvas(DISP_W, DISP_H);
+      const ctx = canvas.getContext("2d");
+      for (let i = 0; i < frames; i++) {
+        ctx.save();
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, DISP_W, DISP_H);
+        await draw(ctx, i, frames, i / frames, loadImage);
+        ctx.restore();
+        out.push({ jpeg: canvas.toBuffer("image/jpeg", { quality: 0.85 }), delayMs: 1000 / fps });
+      }
+    } catch (err) {
+      return { content: [{ type: "text", text: `Canvas render error: ${err}` }], isError: true };
+    }
+    try {
+      const data = pack(out);
+      const { free } = await animStatus(ESP32_URL);
+      if (data.length > free) throw new Error(`${data.length} bytes, but only ${free} fit; use fewer frames`);
+      const st = await uploadAnim(ESP32_URL, data);
+      return { content: [{ type: "text", text:
+        `Playing ${st.frames} frames at ${fps} fps (${Math.round(data.length / 1024)} KB).` }] };
+    } catch (err) {
+      return { content: [{ type: "text", text: `Failed to send to ESP32 at ${ESP32_URL}: ${err}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  "stop_animation",
+  "Stop and delete the animation playing on the screen (the last still frame shows again).",
+  {},
+  async () => {
+    try {
+      await stopAnim(ESP32_URL);
+      return { content: [{ type: "text", text: "Animation stopped." }] };
+    } catch (err) {
+      return { content: [{ type: "text", text: `Failed: ${err}` }], isError: true };
+    }
   }
 );
 
