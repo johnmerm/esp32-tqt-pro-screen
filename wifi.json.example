@@ -1,0 +1,6 @@
+{
+  "networks": [
+    { "ssid": "YourNetworkSSID", "password": "YourPassword" },
+    { "ssid": "AnotherSSID",     "password": "AnotherPassword" }
+  ]
+}

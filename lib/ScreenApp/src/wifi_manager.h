@@ -1,40 +1,111 @@
 #pragma once
 #include <WiFi.h>
+#include <algorithm>
+#include <vector>
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <TFT_eSPI.h>
-// Compile-time networks: wifi_credentials.h (see wifi_credentials.h.example), found via the
-// include path set in platformio.ini (project dir or the workspace root). Optional: without it
-// the board uses the LittleFS-saved network or the setup portal.
-#if __has_include("wifi_credentials.h")
-#include "wifi_credentials.h"
+#include <Preferences.h>
+#include <ArduinoJson.h>
+
+// Known networks, stored in NVS (namespace "wifi", key "nets") as a JSON array of
+// {"ssid","password"}. NVS sits at the same flash address in every partition layout, so the
+// list survives reflashing and partition-table changes (LittleFS does not).
+//
+// Sources merged into it at boot:
+//   - wifi.json embedded at build time (scripts/wifi_json.py finds it in the project dir or
+//     the nearest parent, e.g. the workspace root; generates wifi_networks_json.h)
+//   - the legacy LittleFS /wifi.txt (imported once, then deleted)
+// and at runtime by the setup portal and the serial SSID>/PASS> prompt.
+#if __has_include("wifi_networks_json.h")
+#include "wifi_networks_json.h"
 #else
-struct WifiCred { const char* ssid; const char* password; };
-static const WifiCred WIFI_KNOWN[] = { { nullptr, nullptr } };
+static const char WIFI_NETWORKS_JSON[] = "[]";
 #endif
 
-#define WIFI_CRED_PATH   "/wifi.txt"
+#define WIFI_LEGACY_PATH "/wifi.txt"
+#define WIFI_NVS_NS      "wifi"
+#define WIFI_NVS_KEY     "nets"
 #define PORTAL_SSID      "ESP32-Setup"
 #define CONNECT_TIMEOUT  8000
 
-// ─── Flash credential storage ─────────────────────────────────────────────────
+static JsonDocument wm_nets;   // array of {"ssid","password"}
 
-static bool wm_loadCred(String& ssid, String& pass) {
-    if (!LittleFS.exists(WIFI_CRED_PATH)) return false;
-    File f = LittleFS.open(WIFI_CRED_PATH, "r");
-    if (!f) return false;
-    ssid = f.readStringUntil('\n'); ssid.trim();
-    pass = f.readStringUntil('\n'); pass.trim();
-    f.close();
-    return ssid.length() > 0;
+static void wm_loadNets() {
+    Preferences p;
+    p.begin(WIFI_NVS_NS, true);
+    String raw = p.getString(WIFI_NVS_KEY, "[]");
+    p.end();
+    if (deserializeJson(wm_nets, raw) || !wm_nets.is<JsonArray>()) wm_nets.to<JsonArray>();
 }
 
+static bool wm_storeNets() {
+    String raw;
+    serializeJson(wm_nets, raw);
+    Preferences p;
+    if (!p.begin(WIFI_NVS_NS, false)) return false;
+    bool ok = p.putString(WIFI_NVS_KEY, raw) == raw.length();
+    p.end();
+    return ok;
+}
+
+// Adds or updates a network in memory. Returns true if anything changed.
+static bool wm_upsert(const String& ssid, const String& pass) {
+    if (ssid.length() == 0) return false;
+    for (JsonObject n : wm_nets.as<JsonArray>()) {
+        if (ssid == (const char*)(n["ssid"] | "")) {
+            if (pass == (const char*)(n["password"] | "")) return false;
+            n["password"] = pass;
+            return true;
+        }
+    }
+    JsonObject n = wm_nets.as<JsonArray>().add<JsonObject>();
+    n["ssid"] = ssid;
+    n["password"] = pass;
+    return true;
+}
+
+// Saves a network entered in the portal or on serial.
 static void wm_saveCred(const String& ssid, const String& pass) {
-    File f = LittleFS.open(WIFI_CRED_PATH, "w");
-    if (!f) return;
-    f.println(ssid);
-    f.println(pass);
-    f.close();
+    if (wm_upsert(ssid, pass)) wm_storeNets();
+}
+
+// Merges wifi.json (embedded) and the legacy /wifi.txt into NVS, then logs the list (no passwords).
+static void wm_syncNets() {
+    wm_loadNets();
+    bool changed = false;
+
+    JsonDocument embedded;
+    int fromJson = 0;
+    if (!deserializeJson(embedded, WIFI_NETWORKS_JSON)) {
+        for (JsonObject n : embedded.as<JsonArray>()) {
+            changed |= wm_upsert(n["ssid"] | "", n["password"] | "");
+            fromJson++;
+        }
+    }
+
+    bool legacy = false;
+    if (LittleFS.exists(WIFI_LEGACY_PATH)) {
+        File f = LittleFS.open(WIFI_LEGACY_PATH, "r");
+        if (f) {
+            String ssid = f.readStringUntil('\n'); ssid.trim();
+            String pass = f.readStringUntil('\n'); pass.trim();
+            f.close();
+            changed |= wm_upsert(ssid, pass);
+            legacy = true;
+        }
+    }
+
+    bool stored = !changed || wm_storeNets();
+    if (!stored) Serial.println("[WiFi] WARNING: could not save networks to NVS");
+    if (legacy && stored) {   // delete the old file only once its network is safely in NVS
+        LittleFS.remove(WIFI_LEGACY_PATH);
+        Serial.println("[WiFi] Imported legacy /wifi.txt into NVS");
+    }
+    Serial.printf("[WiFi] %u known network(s) in NVS (%d from wifi.json):",
+                  (unsigned)wm_nets.as<JsonArray>().size(), fromJson);
+    for (JsonObject n : wm_nets.as<JsonArray>()) Serial.printf(" \"%s\"", (const char*)(n["ssid"] | ""));
+    Serial.println();
 }
 
 // ─── Connection helper ────────────────────────────────────────────────────────
@@ -142,25 +213,23 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
     showMsg("Scanning...");
     int found = WiFi.scanNetworks();
 
-    auto isVisible = [&](const char* ssid) {
-        for (int i = 0; i < found; i++)
-            if (WiFi.SSID(i) == ssid) return true;
-        return false;
-    };
-
-    // 1. Try LittleFS-saved credential
-    String savedSsid, savedPass;
-    if (wm_loadCred(savedSsid, savedPass) && isVisible(savedSsid.c_str())) {
-        showMsg("Trying saved:", savedSsid.c_str());
-        if (wm_tryConnect(savedSsid.c_str(), savedPass.c_str())) return;
-    }
-
-    // 2. Try compile-time credentials
-    int n = sizeof(WIFI_KNOWN) / sizeof(WIFI_KNOWN[0]);
-    for (int i = 0; i < n; i++) {
-        if (!WIFI_KNOWN[i].ssid || !isVisible(WIFI_KNOWN[i].ssid)) continue;
-        showMsg("Trying:", WIFI_KNOWN[i].ssid);
-        if (wm_tryConnect(WIFI_KNOWN[i].ssid, WIFI_KNOWN[i].password)) return;
+    // Try every visible known network, strongest signal first
+    wm_syncNets();
+    std::vector<int> order;
+    for (int i = 0; i < found; i++) order.push_back(i);
+    std::sort(order.begin(), order.end(), [](int x, int y) { return WiFi.RSSI(x) > WiFi.RSSI(y); });
+    std::vector<String> tried;
+    for (int i : order) {
+        String ssid = WiFi.SSID(i);
+        if (std::find(tried.begin(), tried.end(), ssid) != tried.end()) continue;
+        for (JsonObject n : wm_nets.as<JsonArray>()) {
+            if (ssid != (const char*)(n["ssid"] | "")) continue;
+            tried.push_back(ssid);
+            showMsg("Trying:", ssid.c_str());
+            Serial.printf("[WiFi] Trying \"%s\" (%d dBm)\n", ssid.c_str(), WiFi.RSSI(i));
+            if (wm_tryConnect(ssid.c_str(), n["password"] | "")) return;
+            break;
+        }
     }
 
     // 3. Nothing worked — start AP portal
