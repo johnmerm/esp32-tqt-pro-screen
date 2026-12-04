@@ -270,6 +270,9 @@ void setup() {
 
     tft.init();
     tft.setRotation(0);
+    // Frames arrive as little-endian RGB565 (browser + MCP server); the panel
+    // wants MSB first, so let pushImage swap each pixel's bytes.
+    tft.setSwapBytes(true);
 
     // Color test — red / green / blue flash confirms display is alive
     tft.fillScreen(TFT_RED);   delay(500);
