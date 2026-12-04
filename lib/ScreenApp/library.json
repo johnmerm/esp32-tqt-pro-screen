@@ -1,0 +1,7 @@
+{
+  "name": "ScreenApp",
+  "version": "1.0.0",
+  "description": "LilyGo T-QT Pro Wi-Fi canvas: display, Wi-Fi manager, web UI and /frame API",
+  "frameworks": "arduino",
+  "platforms": "espressif32"
+}

@@ -3,7 +3,15 @@
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <TFT_eSPI.h>
-#include "../../wifi_credentials.h"
+// Compile-time networks: wifi_credentials.h (see wifi_credentials.h.example), found via the
+// include path set in platformio.ini (project dir or the workspace root). Optional: without it
+// the board uses the LittleFS-saved network or the setup portal.
+#if __has_include("wifi_credentials.h")
+#include "wifi_credentials.h"
+#else
+struct WifiCred { const char* ssid; const char* password; };
+static const WifiCred WIFI_KNOWN[] = { { nullptr, nullptr } };
+#endif
 
 #define WIFI_CRED_PATH   "/wifi.txt"
 #define PORTAL_SSID      "ESP32-Setup"
@@ -150,7 +158,7 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
     // 2. Try compile-time credentials
     int n = sizeof(WIFI_KNOWN) / sizeof(WIFI_KNOWN[0]);
     for (int i = 0; i < n; i++) {
-        if (!isVisible(WIFI_KNOWN[i].ssid)) continue;
+        if (!WIFI_KNOWN[i].ssid || !isVisible(WIFI_KNOWN[i].ssid)) continue;
         showMsg("Trying:", WIFI_KNOWN[i].ssid);
         if (wm_tryConnect(WIFI_KNOWN[i].ssid, WIFI_KNOWN[i].password)) return;
     }
