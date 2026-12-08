@@ -177,6 +177,10 @@ namespace ScreenApp {
 AsyncWebServer& server() { return g_server; }
 TFT_eSPI& tft() { return g_tft; }
 
+void saveWifiNetwork(const char* ssid, const char* pass) {
+    wm_saveCred(String(ssid), String(pass));   // upsert into the NVS "wifi"/"nets" list
+}
+
 void begin() {
     LittleFS.begin(true);   // true = format if mount fails
 

@@ -12,12 +12,16 @@
 
 namespace ScreenApp {
 
-// Mounts LittleFS, initialises the display, connects to Wi-Fi (blocks in the setup portal if no
-// network works; the portal restarts the board once configured), restores the last frame and
+// Mounts LittleFS, initialises the display, connects to Wi-Fi (if no saved network works it brings
+// up the ESP32-Setup AP portal and continues WITHOUT blocking), restores the last frame and
 // registers GET /, GET /frame, POST /frame and the animation routes (GET/POST/DELETE /anim:
 // looping JPEG-frame animations stored in flash, see ScreenApp.cpp). Does not start the
 // server. Serial must be begun.
 void begin();
+
+// Save (add/update) a Wi-Fi network to NVS so the board joins it on the next boot. Does not
+// connect now — the caller typically restarts afterwards. Used by a serial/console config command.
+void saveWifiNetwork(const char* ssid, const char* pass);
 
 // Starts the HTTP server. Call after registering any extra routes on server().
 void startServer();
