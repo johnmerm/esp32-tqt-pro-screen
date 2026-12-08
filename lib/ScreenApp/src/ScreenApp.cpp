@@ -197,8 +197,11 @@ void begin() {
     g_tft.setCursor(8, 55);
     g_tft.print("WiFi...");
 
-    wifiConnect(g_server, g_tft);   // scans, tries known networks, portal if none work
-    Serial.printf("[WiFi] Connected: %s\n", WiFi.localIP().toString().c_str());
+    // Tries known networks; if none connect it starts the AP setup portal and returns WITHOUT
+    // blocking, so the rest of boot (BLE, USB drive, …) still comes up with no WiFi.
+    bool wifiUp = wifiConnect(g_server, g_tft);
+    if (wifiUp) Serial.printf("[WiFi] Connected: %s\n", WiFi.localIP().toString().c_str());
+    else        Serial.println("[WiFi] No WiFi — up in portal mode (configure at http://192.168.4.1)");
 
     hasFrame = loadFrameFromFlash();
     LittleFS.remove(ANIM_TMP);       // an upload cut off by a reset

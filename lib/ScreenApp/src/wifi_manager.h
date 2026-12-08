@@ -191,11 +191,12 @@ async function go(e){
 )rawliteral";
 
 // ─── Main entry point ─────────────────────────────────────────────────────────
-// Call once from setup() before server.begin().
-// Returns when connected (STA mode). Never returns if portal is started —
-// it restarts the ESP32 after saving credentials.
-
-static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
+// Call once from setup() before startServer(). Tries known networks (STA) and returns true if one
+// connects. If none do, it brings up the AP setup portal (ESP32-Setup @ 192.168.4.1) with its web
+// routes registered on `server`, then returns FALSE WITHOUT BLOCKING — boot continues headless so
+// BLE, the USB drive, etc. still come up with no WiFi. Add a network later via the portal: /connect
+// saves it to NVS and restarts. (It used to loop forever on a serial SSID>/PASS> prompt instead.)
+static bool wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
     auto showMsg = [&](const char* line1, const char* line2 = nullptr) {
         tft.fillScreen(TFT_BLACK);
         tft.setTextColor(TFT_CYAN, TFT_BLACK);
@@ -227,13 +228,15 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
             tried.push_back(ssid);
             showMsg("Trying:", ssid.c_str());
             Serial.printf("[WiFi] Trying \"%s\" (%d dBm)\n", ssid.c_str(), WiFi.RSSI(i));
-            if (wm_tryConnect(ssid.c_str(), n["password"] | "")) return;
+            if (wm_tryConnect(ssid.c_str(), n["password"] | "")) return true;
             break;
         }
     }
 
-    // 3. Nothing worked — start AP portal
-    WiFi.mode(WIFI_AP_STA);   // AP_STA so we can scan from the portal page
+    // 3. Nothing worked — bring up the AP setup portal, but DO NOT BLOCK. Boot continues so the USB
+    // drive, BLE, etc. still come up headless; a network is added later at the portal (always
+    // reachable at 192.168.4.1 over the ESP32-Setup hotspot), whose /connect saves it + restarts.
+    WiFi.mode(WIFI_AP_STA);   // AP_STA so the portal page can still scan
     WiFi.softAP(PORTAL_SSID);
 
     tft.fillScreen(TFT_BLACK);
@@ -243,6 +246,9 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
     tft.setCursor(4, 58); tft.setTextColor(TFT_CYAN,   TFT_BLACK); tft.println(PORTAL_SSID);
     tft.setCursor(4, 74); tft.setTextColor(TFT_WHITE,  TFT_BLACK); tft.println("192.168.4.1");
 
+    // Portal "/" is registered here, before the app's own "/" (added by the caller after this
+    // returns), so it wins while the board is in AP/setup mode. In the normal connected path above
+    // these routes are never added, so the app's "/" serves.
     server.on("/", HTTP_GET, [](AsyncWebServerRequest* req) {
         req->send_P(200, "text/html", PORTAL_HTML);
     });
@@ -281,73 +287,13 @@ static void wifiConnect(AsyncWebServer& server, TFT_eSPI& tft) {
         }
     });
 
-    server.begin();
-
-    // Serial config runs alongside the portal
-    Serial.println("[WiFi] No known network found.");
-    Serial.println("[WiFi] AP portal: connect to \"" PORTAL_SSID "\" → 192.168.4.1");
-    Serial.println();
+    // NB: server.begin() is intentionally NOT called here — the caller's startServer() starts it
+    // once, after the app routes are registered. And no blocking serial loop: boot continues.
+    Serial.println("[WiFi] No known network — continuing WITHOUT WiFi (headless OK).");
+    Serial.println("[WiFi] To add one: join \"" PORTAL_SSID "\" and open http://192.168.4.1");
     Serial.println("[WiFi] Nearby networks:");
     for (int i = 0; i < found; i++)
         Serial.printf("  [%2d dBm]  %s\n", WiFi.RSSI(i), WiFi.SSID(i).c_str());
     if (found == 0) Serial.println("  (none found)");
-    Serial.println();
-    Serial.println("[WiFi] Enter SSID to connect:");
-    Serial.print("SSID> ");
-
-    enum { S_SSID, S_PASS, S_CONNECTING } sState = S_SSID;
-    String sLine, sSsid, sPass;
-
-    while (true) {
-        // Accumulate serial input line by line
-        while (Serial.available()) {
-            char c = Serial.read();
-            if (c == '\r') continue;
-            if (c == '\n') {
-                Serial.println();
-                sLine.trim();
-                if (sState == S_SSID) {
-                    if (sLine.equalsIgnoreCase("skip")) {
-                        // Continue boot without Wi-Fi (BLE + radio console only). Turning the
-                        // ESP's own 2.4 GHz radio off also keeps the band clear for the nRF24.
-                        Serial.println("[WiFi] Skipping — continuing without Wi-Fi.");
-                        WiFi.softAPdisconnect(true);
-                        WiFi.mode(WIFI_OFF);
-                        return;
-                    }
-                    if (sLine.length()) {
-                        sSsid = sLine;
-                        Serial.print("PASS> ");
-                        sState = S_PASS;
-                    }
-                } else if (sState == S_PASS) {
-                    sPass = sLine;
-                    sState = S_CONNECTING;
-                }
-                sLine = "";
-            } else {
-                Serial.print(c);  // echo
-                sLine += c;
-            }
-        }
-
-        if (sState == S_CONNECTING) {
-            Serial.printf("[WiFi] Trying \"%s\"…\n", sSsid.c_str());
-            WiFi.mode(WIFI_AP_STA);
-            if (wm_tryConnect(sSsid.c_str(), sPass.c_str())) {
-                wm_saveCred(sSsid, sPass);
-                Serial.println("[WiFi] Connected! Saving and restarting…");
-                delay(500);
-                ESP.restart();
-            } else {
-                Serial.println("[WiFi] Failed. Try again:");
-                Serial.print("SSID> ");
-                WiFi.mode(WIFI_AP_STA);
-                WiFi.softAP(PORTAL_SSID);
-                sState = S_SSID; sSsid = ""; sPass = "";
-            }
-        }
-
-        delay(10);
-    }
+    return false;
 }
